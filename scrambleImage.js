@@ -1,537 +1,294 @@
-let scrambledCanvas; // To hold the scrambled canvas
-let blocks = []; // Global blocks list
-let isSorting = false;
-let speed = 0;
-let algorithm = "Insertion Sort";
-let originalImageDataURL = '';
+'use strict';
 
-function chooseAlgorithm(alg) {
-  algorithm = alg;
+const byId = id => document.getElementById(id);
+const imageMode = document.body.dataset.mode === 'image';
+const workspace = document.querySelector('.workspace');
+const view = byId('view');
+const ctx = view.getContext('2d');
+const original = byId('original');
+const size = byId('size');
+const speed = byId('speed');
+const algorithm = byId('algorithm');
+const play = byId('play');
+const step = byId('step');
+const status = byId('status');
+const speeds = [8, 30, 120, 600, 2400, 12000];
+const descriptions = {
+  insertion: 'Moves each item left into the sorted prefix. Worst case O(n²).',
+  merge: 'Splits the list and merges sorted groups. O(n log n), with temporary storage.',
+  heap: 'Builds a max heap, then moves the largest remaining item into place. O(n log n).',
+  bubble: 'Swaps adjacent items that are out of order. Worst case O(n²).'
+};
+
+let seed, values, iterator, source;
+let frame = null;
+let lastTime = null;
+let budget = 0;
+let comparisons = 0;
+let updates = 0;
+let completed = false;
+let active = [];
+let uploadVersion = 0;
+const dirty = new Set();
+
+function setState(message) {
+  status.textContent = message;
+  play.textContent = frame !== null ? 'Pause' : iterator ? 'Resume' : 'Start sort';
+  step.disabled = frame !== null || completed;
+  play.disabled = completed;
 }
 
-const scrambleImage = (image, blocksPerSide) => {
-  if (isSorting) { // If insertion sort is running, stop it
-    isSorting = false;
+function syncCounters() {
+  byId('comparisons').textContent = comparisons.toLocaleString();
+  byId('updates').textContent = updates.toLocaleString();
+}
+
+function updateLabels() {
+  byId('size-value').textContent = imageMode ? size.value + ' × ' + size.value : size.value;
+  byId('speed-value').textContent = Number(speed.value) === speeds.length ? 'Max' : speed.value + ' / 6';
+  byId('method').textContent = algorithm.selectedOptions[0].textContent;
+  byId('explanation').textContent = descriptions[algorithm.value];
+}
+
+function drawBars() {
+  const width = view.width, height = view.height;
+  const stride = width / values.length;
+  const gap = Math.min(stride * .25, 5 * (devicePixelRatio || 1));
+  ctx.clearRect(0, 0, width, height);
+  ctx.strokeStyle = '#27354b';
+  ctx.beginPath();
+  for (let i = 1; i < 5; i++) {
+    ctx.moveTo(0, height * i / 5);
+    ctx.lineTo(width, height * i / 5);
   }
+  ctx.stroke();
+  const paint = ctx.createLinearGradient(0, height, 0, 0);
+  paint.addColorStop(0, '#7770de');
+  paint.addColorStop(1, '#78dff2');
+  for (let i = 0; i < values.length; i++) {
+    const barHeight = height * (.05 + .9 * (values[i] + 1) / values.length);
+    ctx.fillStyle = completed ? '#a9f2cb' : active.includes(i) ? '#ffd495' : paint;
+    ctx.fillRect(i * stride + gap / 2, height - barHeight, Math.max(1, stride - gap), barHeight);
+  }
+}
+
+function drawTile(index) {
+  const grid = Number(size.value);
+  const width = view.width / grid, height = view.height / grid;
+  const value = values[index];
+  const x = index % grid * width, y = Math.floor(index / grid) * height;
+  const sx = value % grid * width, sy = Math.floor(value / grid) * height;
+  ctx.clearRect(x, y, width, height);
+  ctx.drawImage(original, sx, sy, width, height, x, y, width, height);
+  if (!completed && active.includes(index)) {
+    ctx.fillStyle = '#b9f4ff55';
+    ctx.fillRect(x, y, width, height);
+  }
+}
+
+function paint(full = false) {
+  if (imageMode) {
+    if (full) values.forEach((_, i) => drawTile(i));
+    else dirty.forEach(drawTile);
+  } else {
+    drawBars();
+  }
+  dirty.clear();
+}
+
+function pause() {
+  if (frame !== null) cancelAnimationFrame(frame);
+  frame = null;
+  lastTime = null;
+  budget = 0;
+}
+
+function reset() {
+  pause();
+  values = seed.slice();
+  iterator = null;
+  completed = false;
+  active = [];
+  comparisons = updates = 0;
+  syncCounters();
+  updateLabels();
+  paint(true);
+  setState('Ready to sort');
+}
+
+function shuffle() {
+  const count = Number(size.value);
+  seed = Sorting.shuffled(imageMode ? count * count : count);
+  reset();
+}
+
+function advance(count) {
+  iterator ||= Sorting.operations(values, algorithm.value);
+  if (imageMode) active.forEach(i => dirty.add(i));
+  for (let i = 0; i < count; i++) {
+    const next = iterator.next();
+    if (next.done) {
+      iterator = null;
+      completed = true;
+      active = [];
+      break;
+    }
+    const operation = next.value;
+    active = operation.indices;
+    if (operation.kind === 'compare') comparisons++;
+    else {
+      updates++;
+      Sorting.apply(values, operation);
+      if (imageMode) active.forEach(index => dirty.add(index));
+    }
+  }
+  if (imageMode) active.forEach(i => dirty.add(i));
+  paint();
+  syncCounters();
+}
+
+function tick(time) {
+  const elapsed = lastTime === null ? 16 : Math.min(50, time - lastTime);
+  lastTime = time;
+  budget += elapsed * speeds[Number(speed.value) - 1] / 1000;
+  const count = Math.min(600, Math.floor(budget));
+  budget -= count;
+  if (count > 0) advance(count);
+  if (completed) {
+    pause();
+    setState('Sort complete');
+  } else {
+    frame = requestAnimationFrame(tick);
+  }
+}
+
+function renderSource() {
+  const limit = 720;
+  const scale = Math.min(1, limit / Math.max(source.width, source.height));
+  const grid = Number(size.value);
+  const width = Math.max(grid, Math.round(source.width * scale / grid) * grid);
+  const height = Math.max(grid, Math.round(source.height * scale / grid) * grid);
+  original.width = view.width = width;
+  original.height = view.height = height;
+  original.getContext('2d').drawImage(source, 0, 0, width, height);
+}
+
+function sampleImage() {
   const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-
-  const width = image.width;
-  const height = image.height;
-
-  canvas.width = width;
-  canvas.height = height;
-
-  const blockSizeX = Math.ceil(width / blocksPerSide);
-  const blockSizeY = Math.ceil(height / blocksPerSide);
-
-  blocks = []; // Reset global blocks list
-
-  index = 0;
-  for (let y = 0; y < height; y += blockSizeY) {
-    for (let x = 0; x < width; x += blockSizeX) {
-      blocks.push({ x, y, index });
-      index++;
-    }
+  canvas.width = 720;
+  canvas.height = 480;
+  const surface = canvas.getContext('2d');
+  const sky = surface.createLinearGradient(0, 0, 0, 480);
+  sky.addColorStop(0, '#302659');
+  sky.addColorStop(.63, '#b371a5');
+  sky.addColorStop(1, '#f5b48e');
+  surface.fillStyle = sky;
+  surface.fillRect(0, 0, 720, 480);
+  surface.fillStyle = '#ffdba2';
+  surface.beginPath();
+  surface.arc(515, 145, 66, 0, Math.PI * 2);
+  surface.fill();
+  const layers = [
+    ['#4a4a77', [310, 170, 285, 128, 302, 213, 318]],
+    ['#2a526e', [342, 260, 330, 224, 362, 265, 345]],
+    ['#153d51', [376, 339, 396, 301, 379, 328, 340]]
+  ];
+  for (const [color, heights] of layers) {
+    surface.fillStyle = color;
+    surface.beginPath();
+    surface.moveTo(0, 480);
+    heights.forEach((y, i) => surface.lineTo(i * 120, y));
+    surface.lineTo(720, 480);
+    surface.fill();
   }
+  return canvas;
+}
 
-  shuffleArray(blocks);
-
-  let k = 0;
-
-  for (let i = 0; i < height; i += blockSizeY) {
-    for (let j = 0; j < width; j += blockSizeX) {
-      ctx.drawImage(
-        image,
-        blocks[k].x,
-        blocks[k].y,
-        blockSizeX, // Source width
-        blockSizeY,
-        j,
-        i,
-        blockSizeX,
-        blockSizeY
-      );
-      k++;
-    }
+async function upload(file) {
+  if (!file) return;
+  const version = ++uploadVersion;
+  pause();
+  setState('Loading image…');
+  const url = URL.createObjectURL(file);
+  const image = new Image();
+  try {
+    image.src = url;
+    await image.decode();
+    if (version !== uploadVersion) return;
+    source = image;
+    renderSource();
+    shuffle();
+  } catch {
+    if (version === uploadVersion) setState('Could not open that image. Try PNG, JPEG, or WebP.');
+  } finally {
+    URL.revokeObjectURL(url);
   }
-
-  scrambledCanvas = canvas; // Store the scrambled canvas
-  return canvas.toDataURL();
-};
-
-const shuffleArray = (array) => {
-  for (let i = array.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [array[i], array[j]] = [array[j], array[i]];
-  }
-};
-
-const loadImage = (src) => {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = "Anonymous"; // For loading images from external sources
-    img.onload = () => resolve(img);
-    img.onerror = (err) => reject(err);
-    img.src = src;
-  });
-};
-
-const mergeSortVisualize = (blocks, ctx, blockSizeX, blockSizeY, width, height) => {
-  console.log('Brandon');
-  const scrambledImage = document.getElementById('scrambledImage');
-  const originalImage = document.getElementById('originalImage');
-
-  async function renderBarGraph() {
-    ctx.clearRect(0, 0, width, height);
-    k = 0;
-    for (let i = 0; i < height; i += blockSizeY) {
-      for (let j = 0; j < width; j += blockSizeX) {
-        ctx.drawImage(
-          originalImage,
-          blocks[k].x,
-          blocks[k].y,
-          blockSizeX, // Source width
-          blockSizeY,
-          j,
-          i,
-          blockSizeX,
-          blockSizeY
-        );
-        k++;
-      }
-    }
-
-    scrambledImage.src = scrambledCanvas.toDataURL();
-  }
-
-  function delay() {
-    return new Promise(resolve => {
-        setTimeout(resolve, speed); // Adjust the delay as needed
-    });
-  }
-
-  async function mergeSort() {
-    isSorting = true;
-    await mergeSortRecursive(0, blocks.length - 1);
-    if (!isSorting) return;
-  }
-
-  // DESC: Recursize merge sort
-  async function mergeSortRecursive(start, end) {
-    if (start >= end) return;
-
-    const mid = Math.floor((start + end) / 2);
-    if (!isSorting) return;
-    await mergeSortRecursive(start, mid);
-    await mergeSortRecursive(mid + 1, end);
-
-    await merge(start, mid, end);
-  }
-
-  // DESC: Merge 2 sections of array in merge sort
-  async function merge(start, mid, end) {
-    const leftArray = blocks.slice(start, mid + 1);
-    const rightArray = blocks.slice(mid + 1, end + 1);
-
-    let i = 0, j = 0, k = start;
-
-    while (i < leftArray.length && j < rightArray.length) {
-      if (!isSorting) return;
-      if (leftArray[i].index <= rightArray[j].index) {
-        blocks[k++] = leftArray[i++];
-      } else {
-        blocks[k++] = rightArray[j++];
-      }
-      await renderBarGraph();
-      await delay();
-    }
-
-    while (i < leftArray.length) {
-      if (!isSorting) return;
-      blocks[k++] = leftArray[i++];
-      await renderBarGraph();
-      await delay();
-    }
-
-    while (j < rightArray.length) {
-      if (!isSorting) return;
-      blocks[k++] = rightArray[j++];
-      await renderBarGraph();
-      await delay();
-    }
-  }
-  mergeSort();
-};
-
-const insertionSortVisualize = (blocks, ctx, blockSizeX, blockSizeY, width, height) => {
-
-  const scrambledImage = document.getElementById('scrambledImage');
-  const originalImage = document.getElementById('originalImage');
-
-  async function renderBarGraph() {
-
-    console.log(blocks);
-    ctx.clearRect(0, 0, width, height);
-    k = 0;
-    for (let i = 0; i < height; i += blockSizeY) {
-      for (let j = 0; j < width; j += blockSizeX) {
-        ctx.drawImage(
-          originalImage,
-          blocks[k].x,
-          blocks[k].y,
-          blockSizeX, // Source width
-          blockSizeY,
-          j,
-          i,
-          blockSizeX,
-          blockSizeY
-        );
-        k++;
-      }
-    }
-
-    scrambledImage.src = scrambledCanvas.toDataURL();
-  }
-
-  function delay() {
-    return new Promise(resolve => {
-        setTimeout(resolve, speed); // Adjust the delay as needed
-    });
-  }
-
-  async function insertionSort() {
-    isSorting = true; // Set flag to true when insertion sort starts
-    for (let i = 1; i < blocks.length; i++) {
-        if (!isSorting) return; // Exit the function if reset button was clicked
-        let key = blocks[i].index;
-        let j = i - 1;
-        while (j >= 0 && blocks[j].index > key) {
-            await insertionSwap(j + 1, j);
-            await delay();
-            j = j - 1;
-        }
-        
-        blocks[j + 1].index = key; // next key
-        renderBarGraph();
-    }
-
-    renderBarGraph();
-
-    isSorting = false; // Set flag to false when insertion sort completes
-  }
-
-// DESC: Swap function to visual moving of nodes
-  async function insertionSwap(i, j) {
-    return new Promise(resolve => {
-        setTimeout(() => { // j is key, i is compare
-            const temp = blocks[i];
-            blocks[i] = blocks[j];
-            blocks[j] = temp;
-            renderBarGraph();
-            resolve();
-        }, delay()); // Adjust the delay as needed
-    });
-  }
-
-  insertionSort();
-};
-
-
-const bubbleSortVisualize = (blocks, ctx, blockSizeX, blockSizeY, width, height) => {
-
-  const scrambledImage = document.getElementById('scrambledImage');
-  const originalImage = document.getElementById('originalImage');
-
-  async function renderBubbleSort() {
-
-    ctx.clearRect(0, 0, width, height);
-    k = 0;
-    for (let i = 0; i < height; i += blockSizeY) {
-      for (let j = 0; j < width; j += blockSizeX) {
-        ctx.drawImage(
-          originalImage,
-          blocks[k].x,
-          blocks[k].y,
-          blockSizeX, // Source width
-          blockSizeY,
-          j,
-          i,
-          blockSizeX,
-          blockSizeY
-        );
-        k++;
-      }
-    }
-    await delay();
-    scrambledImage.src = scrambledCanvas.toDataURL();
-  }
-
-  function delay() {
-    return new Promise(resolve => {
-        setTimeout(resolve, speed); // Adjust the delay as needed
-    });
-  }
-
-  
-
-  async function bubbleSort() {
-    tmp = [];
-    sortedNodes = [];
-    isSorting = true; // Set flag to true when bubble sort starts
-    const n = blocks.length;
-
-    for (let i = 0; i < n - 1; i++) {
-        for (let j = 0; j < n - i - 1; j++) {
-            if (!isSorting) return;
-            tmp.push(j);
-
-            // Delay for visualization
-            await delay();
-
-            if (blocks[j].index > blocks[j + 1].index) {
-                // Swap bars
-                await bubbleSwap(j, j + 1);
-            }
-            renderBubbleSort();
-            tmp.pop(j);
-        }
-        sortedNodes.push(n - i - 1);
-    }
-    renderBubbleSort();
-    // Set flag to false when bubble sort completes
-
-  }
-
-// DESC: Swap Nodes and maintain colors for bubble sort
-  async function bubbleSwap(i, j) {
-    return new Promise(resolve => {
-        setTimeout(() => { // Add a delay for visualization
-            const temp = blocks[i];
-            blocks[i] = blocks[j];
-            blocks[j] = temp;
-            resolve();
-        }, speed); // Adjust the delay as needed
-    });
-  }
-
-  bubbleSort();
-
-};
-
-
-
-
-const heapSortVisualize = (blocks, ctx, blockSizeX, blockSizeY, width, height) => {
-
-  const scrambledImage = document.getElementById('scrambledImage');
-  const originalImage = document.getElementById('originalImage');
-
-  async function renderHeapSort() {
-    ctx.clearRect(0, 0, width, height);
-    k = 0;
-    for (let i = 0; i < height; i += blockSizeY) {
-      for (let j = 0; j < width; j += blockSizeX) {
-        ctx.drawImage(
-          originalImage,
-          blocks[k].x,
-          blocks[k].y,
-          blockSizeX, // Source width
-          blockSizeY,
-          j,
-          i,
-          blockSizeX,
-          blockSizeY
-        );
-        k++;
-      }
-    }
-
-    scrambledImage.src = scrambledCanvas.toDataURL();
-  }
-
-  function delay() {
-    return new Promise(resolve => {
-        setTimeout(resolve, speed); // Adjust the delay as needed
-    });
-  }
-
-  async function heapSort() {
-    isSorting = true; // Set flag to true when heap sort starts
-    const n = blocks.length;
-    sortedNodes = [];
-
-    // Build max heap
-    for (let i = Math.floor(n / 2) - 1; i >= 0; i--) {
-        await heapify(n, i);
-        if (!isSorting) return;
-    }
-
-    renderHeapSort();
-
-    // Heap sort
-    for (let i = n - 1; i > 0; i--) {
-        if (!isSorting) return;
-        await heapSwap(0, i);
-        sortedNodes.push(i);
-
-        // document.querySelectorAll('.array-bar')[i].classList.add('sorted');
-        await heapify(i, 0);
-    }
-
-    renderHeapSort();
-
-    // Set flag to false when heap sort completes
-    isSorting = false;
-  }
-
-  // DESC: Maintain heap structure
-  async function heapify(n, i) {
-      if (!isSorting) return;
-      let largest = i;
-      let left = 2 * i + 1;
-      let right = 2 * i + 2;
-
-      if (left < n && blocks[left].index > blocks[largest].index) {
-          largest = left;
-      }
-
-      if (right < n && blocks[right].index > blocks[largest].index) {
-          largest = right;
-      }
-
-      if (largest !== i) {
-          await heapSwap(i, largest);
-          await heapify(n, largest);
-      }
-  }
-
-  // DESC: Swap Nodes and maintain colors for heapsort
-  async function heapSwap(i, j) {
-      return new Promise(resolve => {
-          setTimeout(() => { // j is key, i is compare
-              const temp = blocks[i];
-              blocks[i] = blocks[j];
-              blocks[j] = temp;
-              renderHeapSort();
-              resolve();
-          }, speed); // Adjust the delay as needed
-      });
-  }
-
-  heapSort();
-};
-
-document.addEventListener('DOMContentLoaded', () => {
-  const originalImageContainer = document.getElementById('originalImageContainer');
-  const originalImage = document.getElementById('originalImage');
-  const placeholder = document.getElementById('placeholder');
-  const scrambleplaceholder = document.getElementById('scrambleplaceholder');
-  const scrambledImage = document.getElementById('scrambledImage');
-  const scrambleSlider = document.getElementById('scrambleSlider');
-  const sortButton = document.getElementById('sortButton');
-
-  let blocksPerSide = parseInt(scrambleSlider.value, 10);
-
-  const scrambleCurrentImage = () => {
-    const src = originalImage.src;
-    if (!src) return;
-    loadImage(src).then((image) => {
-      const scrambledDataUrl = scrambleImage(image, blocksPerSide);
-      scrambledImage.src = scrambledDataUrl;
-    }).catch(err => console.error('Error loading image:', err));
-  };
-
-  scrambleSlider.addEventListener('input', (event) => {
-    blocksPerSide = parseInt(event.target.value, 10);
-    scrambleCurrentImage();
-  });
-
-  speedSlider.addEventListener('input', (event) => {
-    speed = parseInt(event.target.value, 10);
-  });
-  
-  // Drag-and-drop functionality
-  originalImageContainer.addEventListener('dragover', (event) => {
-    event.preventDefault();
-    originalImageContainer.classList.add('drag-over');
-  });
-
-  originalImageContainer.addEventListener('dragleave', () => {
-    originalImageContainer.classList.remove('drag-over');
-  });
-
-  originalImageContainer.addEventListener('drop', (event) => {
-    event.preventDefault();
-    originalImageContainer.classList.remove('drag-over');
-    const file = event.dataTransfer.files[0];
-    if (file) {
-      handleFileUpload(file, originalImage, scrambledImage, blocksPerSide);
-    }
-  });
-
-  originalImageContainer.addEventListener('click', () => {
-    const inputFile = document.createElement('input');
-    inputFile.type = 'file';
-    inputFile.accept = 'image/png, image/jpeg';
-    inputFile.onchange = (event) => {
-      const file = event.target.files[0];
-      if (!file) return;
-      handleFileUpload(file, originalImage, scrambledImage, blocksPerSide);
-    };
-    inputFile.click();
-  });
-
-  sortButton.addEventListener('click', async () => {
-    if (!scrambledCanvas || blocks.length === 0) return; // Ensure we have a scrambled canvas and blocks
-    if (isSorting) return;
-    try {
-      const ctx = scrambledCanvas.getContext('2d');
-      const width = scrambledCanvas.width;
-      const height = scrambledCanvas.height;
-
-      const blockSizeX = Math.ceil(width / blocksPerSide);
-      const blockSizeY = Math.ceil(height / blocksPerSide);
-
-      console.log(algorithm);
-
-      if (algorithm == 'Merge Sort') {
-        await mergeSortVisualize(blocks, ctx, blockSizeX, blockSizeY, width, height);
-      } else if (algorithm == 'Insertion Sort') {
-        await insertionSortVisualize(blocks, ctx, blockSizeX, blockSizeY, width, height);
-      } else if (algorithm == 'Heap Sort') {
-        await heapSortVisualize(blocks, ctx, blockSizeX, blockSizeY, width, height);
-      } else if (algorithm == 'Bubble Sort') {
-        await bubbleSortVisualize(blocks, ctx, blockSizeX, blockSizeY, width, height);
-      }
-
-      scrambledImage.src = scrambledCanvas.toDataURL();
-    } catch (err) {
-      console.error('Error during sorting:', err);
-    }
-  });
-
-  scrambleButton.addEventListener('click', async () => {
-    const src = originalImage.src;
-    if (!src) return;
-    loadImage(src).then((image) => {
-      const scrambledDataUrl = scrambleImage(image, blocksPerSide);
-      scrambledImage.src = scrambledDataUrl;
-    }).catch(err => console.error('Error loading image:', err));
-  });
-
-  function handleFileUpload(file, imageElement, scrambledElement, blocksPerSide) {
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      imageElement.src = event.target.result;
-      imageElement.classList.remove('hidden');
-      scrambledElement.src = event.target.result;
-      scrambledElement.classList.remove('hidden');
-      placeholder.style.display = 'none';
-      scrambleplaceholder.style.display = 'none';
-      scrambleCurrentImage();
-    };
-    reader.readAsDataURL(file);
+}
+
+function resizeBars() {
+  const ratio = Math.min(devicePixelRatio || 1, 2);
+  const width = Math.max(1, Math.round(view.clientWidth * ratio));
+  const height = Math.max(1, Math.round(view.clientHeight * ratio));
+  if (view.width !== width) view.width = width;
+  if (view.height !== height) view.height = height;
+  if (values) paint();
+}
+
+play.addEventListener('click', () => {
+  if (frame !== null) {
+    pause();
+    setState('Paused');
+  } else {
+    frame = requestAnimationFrame(tick);
+    setState('Sorting…');
   }
 });
+step.addEventListener('click', () => {
+  advance(1);
+  setState(completed ? 'Sort complete' : 'Paused after one operation');
+});
+byId('shuffle').addEventListener('click', shuffle);
+byId('reset').addEventListener('click', reset);
+algorithm.addEventListener('change', reset);
+size.addEventListener('input', () => {
+  if (imageMode) renderSource();
+  shuffle();
+});
+speed.addEventListener('input', () => {
+  budget = 0;
+  updateLabels();
+});
 
+if (imageMode) {
+  const photo = byId('photo');
+  photo.addEventListener('change', () => {
+    upload(photo.files[0]);
+    photo.value = '';
+  });
+  byId('sample').addEventListener('click', () => {
+    uploadVersion++;
+    source = sampleImage();
+    renderSource();
+    shuffle();
+  });
+  document.addEventListener('dragover', event => {
+    if (!Array.from(event.dataTransfer.types).includes('Files')) return;
+    event.preventDefault();
+    document.body.classList.toggle('drag-over', workspace.contains(event.target));
+  });
+  document.addEventListener('dragleave', event => {
+    if (!workspace.contains(event.relatedTarget)) document.body.classList.remove('drag-over');
+  });
+  document.addEventListener('drop', event => {
+    if (!event.dataTransfer.files.length) return;
+    event.preventDefault();
+    document.body.classList.remove('drag-over');
+    if (workspace.contains(event.target)) upload(event.dataTransfer.files[0]);
+  });
+  source = sampleImage();
+  renderSource();
+} else {
+  resizeBars();
+  new ResizeObserver(resizeBars).observe(view);
+}
+shuffle();
